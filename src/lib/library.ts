@@ -1,7 +1,7 @@
-// The library: every .md and .html file git lists in each checkout and worktree, read live (unmerged
-// branches included), plus docs that are never committed: each main checkout's docs/local folder and the
-// notes folder for docs about no repo. Any of them opens from a link and turns up in search; the lists
-// show only those marked for the owner (`listed`, from parseDocument).
+// The library: the documents marked for the owner (see parseDocument) among the .md and .html files git
+// lists in each checkout and worktree, read live (unmerged branches included), plus docs that are never
+// committed: each main checkout's docs/local folder and the notes folder for docs about no repo. Lectern
+// lists, searches and serves only these; an unmarked document is not found.
 //
 // URLs: /<repo>/<branch>/<path> for committed docs, /<repo>/~local/<path> for local docs and
 // /~notes/<path> for notes. Git forbids "~" in branch names, so neither collides with a branch.
@@ -44,7 +44,6 @@ export interface Doc {
   kind: string;
   mtime: number;
   merged: boolean;
-  listed: boolean;
   blob?: string;
   local?: boolean;
   decisions: Decision[];
@@ -159,9 +158,10 @@ async function flatDocs(repo: Repo, folder: Worktree) {
     const [content, info] = await Promise.all([readFile(file, "utf8"), stat(file)]).catch(() => []);
     if (!content || !info) continue;
     const { title, kind, summary, text, decisions, listed } = parseDocument(content, entry.name);
+    if (!listed) continue;
     const date = /\d{4}-\d{2}-\d{2}/.exec(entry.name)?.[0] ?? new Date(info.mtimeMs).toISOString().slice(0, 10);
     const place = repo.notes ? `notes/${path}` : `${repo.name} · ${localRoot}/${path}`;
-    docs.push({ repo: repo.name, worktree: folder, path, place, title: title || entry.name, summary, text, date, kind: kind?.toLowerCase() || "note", mtime: info.mtimeMs, merged: true, listed, local: true, decisions });
+    docs.push({ repo: repo.name, worktree: folder, path, place, title: title || entry.name, summary, text, date, kind: kind?.toLowerCase() || "note", mtime: info.mtimeMs, merged: true, local: true, decisions });
   }
   return docs;
 }
@@ -181,8 +181,9 @@ async function scan(repos: Map<string, Repo>) {
         if (!content || !info?.isFile()) continue;
         const blob = createHash(algorithm).update(`blob ${content.length}\0`).update(content).digest("hex");
         const { title, kind, summary, text, decisions, listed } = parseDocument(content.toString("utf8"), path);
+        if (!listed) continue;
         const date = /\d{4}-\d{2}-\d{2}/.exec(path)?.[0] ?? new Date(info.mtimeMs).toISOString().slice(0, 10);
-        const doc = { repo: repo.name, worktree, path, place: `${repo.name} · ${worktree.key} · ${path}`, title: title || basename(path), summary, text, date, decisions, listed, blob };
+        const doc = { repo: repo.name, worktree, path, place: `${repo.name} · ${worktree.key} · ${path}`, title: title || basename(path), summary, text, date, decisions, blob };
         const isMerged = merged.get(path) === blob || inherited.get(path) === blob;
         docs.push({ ...doc, kind: kind?.toLowerCase() || folderKind(path), mtime: info.mtimeMs, merged: isMerged });
       }
@@ -218,8 +219,6 @@ export function unique(docs: Doc[]) {
   }
   return [...merged.values(), ...docs.filter((doc) => !doc.merged)];
 }
-// What the lists show: each document marked for the owner, once.
-export const listedDocs = (docs: Doc[]) => unique(docs).filter((doc) => doc.listed);
 
 // The worktree a "<branch>/<path>" tail names; branch names may contain slashes, so the longest match wins.
 const worktreeIn = (repo: Repo, tail: string) =>
@@ -260,11 +259,15 @@ export async function resolveFile(worktree: Worktree, path: string) {
   return info.isFile() || info.isDirectory() ? { file, directory: info.isDirectory() } : undefined;
 }
 
-// A document's file on disk, from a Lectern URL such as /events?doc= or /raw/. Retries with a fresh scan.
+// A document's file on disk, or a file beside one, from a Lectern URL such as /events?doc= or /raw/. A
+// Markdown or HTML file counts only as a document in the library. Retries with a fresh scan.
 export async function fileFor(pathname: string) {
   for (const fresh of [false, true]) {
-    const { worktree, path } = route(pathname, (await library(fresh)).repos);
-    const found = worktree && path && (await resolveFile(worktree, path.endsWith("/") ? `${path}index.html` : path));
+    const { repos, docs } = await library(fresh);
+    const { worktree, path } = route(pathname, repos);
+    const file = path?.endsWith("/") ? `${path}index.html` : path;
+    const known = file && (!/\.(md|html)$/.test(file) || docs.some((doc) => doc.worktree === worktree && doc.path === file));
+    const found = worktree && known && (await resolveFile(worktree, file));
     if (found) return found;
   }
   return undefined;

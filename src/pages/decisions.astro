@@ -5,10 +5,10 @@ import Icon from "../components/Icon.astro";
 import Time from "../components/Time.astro";
 import IndexLayout from "../layouts/IndexLayout.astro";
 import { ago, kindName, plural, shownPath } from "../lib/format";
-import { docUrl, library, listedDocs } from "../lib/library";
+import { docUrl, library, unique } from "../lib/library";
 
 const { docs } = await library();
-const asking = listedDocs(docs).filter((doc) => doc.decisions.length).toSorted((a, b) => b.mtime - a.mtime);
+const asking = unique(docs).filter((doc) => doc.decisions.length).toSorted((a, b) => b.mtime - a.mtime);
 const count = asking.reduce((sum, doc) => sum + doc.decisions.length, 0);
 ---
 <IndexLayout title="Decisions" current="decisions" crumbs={[["Decisions"]]}>

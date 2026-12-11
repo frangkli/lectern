@@ -8,7 +8,7 @@ import Time from "./Time.astro";
 
 const { repo, docs, shown } = Astro.props as { repo: Repo; docs: Doc[]; shown: Worktree };
 const items = repo.worktrees
-  .map((candidate) => ({ candidate, own: docs.filter((doc) => doc.worktree === candidate && doc.listed) }))
+  .map((candidate) => ({ candidate, own: docs.filter((doc) => doc.worktree === candidate) }))
   .filter((item) => item.own.length || item.candidate.main || item.candidate === shown)
   .map((item) => ({ ...item, last: Math.max(0, ...item.own.map((doc) => doc.mtime)) }))
   .toSorted((a, b) => b.last - a.last);

@@ -7,13 +7,13 @@ import { loadLanguages } from "./code";
 import { diffHtml } from "./diff";
 import { citedRepos, htmlCodeBlocks, kit, linkSources, markdown, parseDocument, withHeadingIds, withKit } from "./document";
 import { ago, marks } from "./format";
-import { type Doc, listedDocs, type Repo, resolveFile, route, type Worktree } from "./library";
+import { type Doc, type Repo, resolveFile, route, unique, type Worktree } from "./library";
 import { search } from "./search";
 
 const worktree = (key: string, main = false): Worktree => ({ dir: `/repos/app/${key}`, key, label: key, url: `/app/${key}`, main });
 const doc = (fields: Partial<Doc>): Doc => ({
   repo: "app", worktree: worktree("main", true), path: "docs/a.md", place: "app", title: "", summary: "", text: "",
-  date: "", kind: "note", mtime: 0, merged: true, listed: true, decisions: [], ...fields,
+  date: "", kind: "note", mtime: 0, merged: true, decisions: [], ...fields,
 });
 
 describe("markdown", () => {
@@ -164,8 +164,8 @@ describe("route", () => {
   });
 });
 
-test("listedDocs lists a merged doc once, preferring the main checkout's copy, and only marked docs", () => {
-  const docs = listedDocs([doc({ worktree: worktree("feat/x") }), doc({ title: "main copy" }), doc({ merged: false, worktree: worktree("feat/x") }), doc({ path: "b.md", listed: false })]);
+test("unique lists a merged doc once, preferring the main checkout's copy", () => {
+  const docs = unique([doc({ worktree: worktree("feat/x") }), doc({ title: "main copy" }), doc({ merged: false, worktree: worktree("feat/x") })]);
   expect(docs.map((d) => [d.title, d.merged])).toEqual([["main copy", true], ["", false]]);
 });
 

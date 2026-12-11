@@ -83,7 +83,7 @@ if (rendered) {
   rendered.html = linkSources(rendered.html, own, new Map(others));
 }
 // The docs a worktree's view lists: its own, plus the repo's local docs in the main checkout's view.
-const list = (shown.local ? docs.filter((d) => d.worktree === shown) : docs.filter((d) => d.worktree === shown || (shown.main && d.worktree === repo.local))).filter((d) => d.listed).toSorted((a, b) => b.mtime - a.mtime);
+const list = (shown.local ? docs.filter((d) => d.worktree === shown) : docs.filter((d) => d.worktree === shown || (shown.main && d.worktree === repo.local))).toSorted((a, b) => b.mtime - a.mtime);
 const count = drafts(list);
 const picker = !repo.notes && repo.worktrees.length > 1;
 // Notes and local folders group by folder, and show each note's kind; committed docs group by kind.

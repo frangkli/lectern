@@ -3,11 +3,11 @@
 // documents and drafts each holds. Every page shows it at the left; current is the repository shown, "home" or
 // "decisions".
 import { drafts } from "../lib/format";
-import { library, listedDocs, type Repo } from "../lib/library";
+import { library, type Repo, unique } from "../lib/library";
 
 const { current } = Astro.props as { current?: unknown };
 const { repos, docs } = await library();
-const all = listedDocs(docs);
+const all = unique(docs);
 const open = all.reduce((sum, doc) => sum + doc.decisions.length, 0);
 const list = [...repos.values()];
 const entry = (repo: Repo) => {

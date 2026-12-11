@@ -1,10 +1,10 @@
 # lectern
 
-A reading room for the docs agents write. Lectern serves every Markdown and HTML file git lists in your checkouts, worktrees and unmerged branches included, read live from disk, so a plan opens the moment an agent saves it. A doc that differs from the default branch is marked as a draft.
+A reading room for the docs agents write. Lectern serves the Markdown and HTML files git lists in your checkouts, worktrees and unmerged branches included, read live from disk, so a plan opens the moment an agent saves it. A doc that differs from the default branch is marked as a draft.
 
 It also serves two kinds of uncommitted docs: each main checkout's `docs/local/` folder, and a notes folder for docs that belong to no repository.
 
-Any of these docs opens from a link and turns up in search. The lists (Recent, Decisions, a repository's page and the library at the left) show only the docs marked for you, so handoffs between agents stay out of the way. To mark a Markdown doc, add `audience: owner` to its front matter; to mark an HTML doc, add `<meta name="doc-audience" content="owner">`.
+Lectern reads only the docs marked for you, so handoffs between agents stay out of its lists, its search and its links. To mark a Markdown doc, add `audience: owner` to its front matter; to mark an HTML doc, add `<meta name="doc-audience" content="owner">`.
 
 A repository that holds only docs can point its code citations, like `src/app.ts:42`, at the repository with the code. Name that repository in a `.lectern` file at the docs repository's root:
 

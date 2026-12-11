@@ -4,7 +4,7 @@ import DocList from "../components/DocList.astro";
 import SearchField from "../components/SearchField.astro";
 import IndexLayout from "../layouts/IndexLayout.astro";
 import { dayHeading, dayStart, drafts, kindName, kindsIn, plural, statusOf } from "../lib/format";
-import { type Doc, library, listedDocs } from "../lib/library";
+import { type Doc, library, unique } from "../lib/library";
 import { search } from "../lib/search";
 
 const { docs } = await library();
@@ -12,7 +12,7 @@ const params = Astro.url.searchParams;
 const query = params.get("q")?.trim() ?? "";
 const kind = params.get("kind") ?? "";
 const state = params.get("status") ?? "";
-const pool: { doc: Doc; snippet?: string }[] = query ? search(docs, query) : listedDocs(docs).toSorted((a, b) => b.mtime - a.mtime).map((doc) => ({ doc }));
+const pool: { doc: Doc; snippet?: string }[] = query ? search(docs, query) : unique(docs).toSorted((a, b) => b.mtime - a.mtime).map((doc) => ({ doc }));
 const byKind = (result: { doc: Doc }) => !kind || result.doc.kind === kind;
 const byState = (result: { doc: Doc }) => !state || statusOf(result.doc) === state;
 const shown = pool.filter(byKind).filter(byState);
@@ -32,7 +32,7 @@ const timeline = [...days].map(([day, items]) => {
   const [label, note] = dayHeading(day);
   return { label, note, rows: items.map((doc) => ({ doc })) };
 });
-const everything = listedDocs(docs);
+const everything = unique(docs);
 const repoCount = new Set(everything.filter((doc) => doc.repo !== "notes").map((doc) => doc.repo)).size;
 ---
 <IndexLayout title={query ? `Search: ${query}` : "Recent"} current="home" home query={query}>
@@ -53,7 +53,7 @@ const repoCount = new Set(everything.filter((doc) => doc.repo !== "notes").map((
     query || kind || state ? (
       <div class="lectern-empty"><p class="lectern-empty-title">Nothing matches</p><p>{query && "Try fewer or shorter words, or "}<a href="/">clear the search and filters</a>.</p></div>
     ) : (
-      <div class="lectern-empty"><p class="lectern-empty-title">No documents marked for you yet</p><p>A Markdown or HTML document shows up here when it is marked for you: <code>audience: owner</code> in its front matter, or <code>&lt;meta name="doc-audience" content="owner"&gt;</code>. Search finds every document.</p></div>
+      <div class="lectern-empty"><p class="lectern-empty-title">No documents marked for you yet</p><p>A Markdown or HTML document shows up here when it is marked for you: <code>audience: owner</code> in its front matter, or <code>&lt;meta name="doc-audience" content="owner"&gt;</code>.</p></div>
     )
   )}
 </IndexLayout>
