@@ -49,22 +49,25 @@ function decisionsIn(source: string, html: boolean): Decision[] {
   return decisions;
 }
 
-// Title, kind, summary and searchable text. Kind comes from <meta name="doc-kind"> or `kind:` front
-// matter. The summary is the lede, else the first paragraph after the title.
+// Title, kind, summary, searchable text, and whether Lectern's lists show it. Kind comes from
+// <meta name="doc-kind"> or `kind:` front matter. A document is listed when it is marked for the owner:
+// <meta name="doc-audience" content="owner"> or `audience: owner`. The summary is the lede, else the first
+// paragraph after the title.
 export function parseDocument(source: string, path: string) {
   const clip = (text: string) => (text.length > 280 ? `${text.slice(0, 280).replace(/\s+\S*$/, "")}…` : text);
   if (path.endsWith(".html")) {
     const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(source)?.[1] ?? /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(source)?.[1];
     const kind = /<meta name="doc-kind" content="([^"]+)"/i.exec(source)?.[1];
+    const listed = /<meta name="doc-audience" content="owner"/i.test(source);
     const body = source.replace(/<(script|style|head)\b[\s\S]*?<\/\1>/gi, " ");
     const afterTitle = body.slice(Math.max(0, body.search(/<\/h1>/i)));
     const lede = /<p\b[^>]*\blede\b[^>]*>([\s\S]*?)<\/p>/i.exec(body)?.[1] ?? /<p(?![^>]*\beyebrow\b)[^>]*>([\s\S]*?)<\/p>/i.exec(afterTitle)?.[1];
-    return { title: stripTags(title ?? ""), kind, summary: clip(stripTags(lede ?? "")), text: stripTags(body), decisions: decisionsIn(source, true) };
+    return { title: stripTags(title ?? ""), kind, summary: clip(stripTags(lede ?? "")), text: stripTags(body), decisions: decisionsIn(source, true), listed };
   }
   const { fields, body } = frontMatter(source);
   const prose = body.replace(/^```[\s\S]*?^```/gm, "").split(/\n\s*\n/).find((block) => /^\s*[\p{L}*_`[(]/u.test(block) && !/^\s*([-*+] |\d+[.)] |\|)/.test(block));
   const summary = (prose ?? "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[`*_]/g, "").replace(/\s+/g, " ").trim();
-  return { title: fields.title || /^# (.+)$/m.exec(body)?.[1] || "", kind: fields.kind, summary: clip(fields.description || summary), text: body, decisions: decisionsIn(body, false) };
+  return { title: fields.title || /^# (.+)$/m.exec(body)?.[1] || "", kind: fields.kind, summary: clip(fields.description || summary), text: body, decisions: decisionsIn(body, false), listed: fields.audience === "owner" };
 }
 
 // Raw HTML in a Markdown document shows as text, so a document can never run code in Lectern. The one

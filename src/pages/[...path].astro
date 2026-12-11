@@ -9,32 +9,33 @@ import IndexLayout from "../layouts/IndexLayout.astro";
 import { diffHtml } from "../lib/diff";
 import { citedRepos, documentHtml, escapeHtml, linkSources } from "../lib/document";
 import { ago, drafts, kindName, kindsIn, plural, stamp } from "../lib/format";
-import { type Doc, docRoots, docUrl, encodePath, library, localRoot, resolveFile, route, trackedFiles, type Worktree } from "../lib/library";
+import { type Doc, docUrl, encodePath, library, localRoot, resolveFile, route, trackedFiles, type Worktree } from "../lib/library";
 import { lastRead, markedAt, versionOf } from "../lib/reads";
 import { types } from "../lib/types";
 
 const pathname = decodeURIComponent(Astro.url.pathname);
 const resolve = async (fresh: boolean) => {
   const lib = await library(fresh);
-  const { repo, worktree, path, extra } = route(pathname, lib.repos);
+  const { repo, worktree, path, extra, tail } = route(pathname, lib.repos);
   const main = repo && (repo.worktrees.find((candidate) => candidate.main) ?? repo.worktrees[0]);
   const shown = worktree ?? main;
   const doc = shown && path ? lib.docs.find((candidate) => candidate.worktree === shown && candidate.path === path) : undefined;
   const missing = !repo || !main || !shown || (path ? !doc || !worktree : extra);
-  return { repos: lib.repos, docs: lib.docs, repo, worktree, path, main, shown, doc, missing };
+  return { repos: lib.repos, docs: lib.docs, repo, worktree, path, tail, main, shown, doc, missing };
 };
 // A request that finds nothing, like a link to a document saved a moment ago, scans again before it says so.
 let page = await resolve(false);
 if (page.missing) page = await resolve(true);
-const { repos, docs, repo, worktree, path, main, shown, doc } = page;
+const { repos, docs, repo, worktree, path, tail, main, shown, doc } = page;
 
 // A document's images and other files resolve beside it, so its relative links work in Lectern.
 if (worktree && path && !doc && !/\.(md|html)$/.test(path)) {
   const found = await resolveFile(worktree, path);
   if (found && !found.directory) return new Response(await readFile(found.file), { headers: { "content-type": types[extname(found.file).toLowerCase()] ?? "application/octet-stream", "x-content-type-options": "nosniff" } });
 }
-// A link into a removed worktree, or to a file the worktree no longer has, falls back to the main checkout.
-const fallback = path && (!doc || !worktree) && docs.find((candidate) => candidate.worktree === main && candidate.path === path);
+// A link into a removed worktree, or to a file the worktree no longer has, falls back to the main checkout:
+// for a removed worktree, the longest of its documents' paths the link ends with.
+const fallback = !doc && docs.filter((candidate) => candidate.worktree === main && (worktree ? candidate.path === path : tail.endsWith(`/${candidate.path}`))).toSorted((a, b) => b.path.length - a.path.length)[0];
 if (fallback) return Astro.redirect(docUrl(fallback), 302);
 const found = doc && (await resolveFile(shown!, path!));
 if (page.missing || !repo || !main || !shown || (doc && !found)) return Astro.rewrite("/404");
@@ -68,9 +69,11 @@ if (rendered && against !== null) {
 // when it cites one. A local doc cites the main checkout. After the diff, so links don't count as changes.
 // A citation starting ./ or ../ can be relative to the document's folder. One prefixed with a repo's name,
 // like `lectern:src/a.ts:42`, cites that repo's main checkout, from any document, notes included.
-const cited = (checkout: Worktree) => (file: string, lines: string) => (/\.(md|html)$/.test(file) && docRoots.some((root) => file.startsWith(`${root}/`)) ? `${checkout.url}/${encodePath(file)}` : `/source${checkout.url}/${encodePath(file)}${lines}`);
+const cited = (checkout: Worktree) => (file: string, lines: string) => (/\.(md|html)$/.test(file) ? `${checkout.url}/${encodePath(file)}` : `/source${checkout.url}/${encodePath(file)}${lines}`);
 if (rendered) {
-  const sources = repo.notes ? undefined : shown.local ? main : shown;
+  // A docs-only repo's bare citations point into the repo its .lectern file names.
+  const code = repo.code ? repos.get(repo.code) : undefined;
+  const sources = repo.notes ? undefined : code && !code.notes ? (code.worktrees.find((candidate) => candidate.main) ?? code.worktrees[0]) : shown.local ? main : shown;
   const own = sources && { files: await trackedFiles(sources.dir), href: cited(sources), dir: posix.dirname(shown.local ? `${localRoot}/${path}` : path!) };
   const others = await Promise.all([...citedRepos(rendered.html)].flatMap((name) => {
     const other = repos.get(name);
@@ -100,7 +103,7 @@ const listGroups = keys.map((key) => ({ label: byFolder ? (key ? `${key}/` : "To
     {list.length ? (
       <DocList groups={listGroups} kind={byFolder} where={false} allLocal={byFolder} />
     ) : (
-      <div class="lectern-empty"><p class="lectern-empty-title">No documents here yet</p><p>Anything saved under {docRoots.map((root, i) => <Fragment>{i > 0 && " or "}<code>{root}/</code></Fragment>)} in this checkout shows up here.</p></div>
+      <div class="lectern-empty"><p class="lectern-empty-title">No documents here yet</p><p>A Markdown or HTML document in this checkout shows up here when it is marked for you: <code>audience: owner</code> in its front matter, or <code>&lt;meta name="doc-audience" content="owner"&gt;</code>.</p></div>
     )}
   </IndexLayout>
 )}

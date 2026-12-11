@@ -1,6 +1,6 @@
 ---
-// A small menu of a repository's branches and worktrees, newest first, each with its drafts and its
-// last change.
+// A small menu of a repository's branches and worktrees with listed documents, newest first, each with
+// its drafts and its last change. The main checkout and the one shown always appear.
 import { ago, drafts, plural } from "../lib/format";
 import type { Doc, Repo, Worktree } from "../lib/library";
 import Icon from "./Icon.astro";
@@ -9,6 +9,7 @@ import Time from "./Time.astro";
 const { repo, docs, shown } = Astro.props as { repo: Repo; docs: Doc[]; shown: Worktree };
 const items = repo.worktrees
   .map((candidate) => ({ candidate, own: docs.filter((doc) => doc.worktree === candidate) }))
+  .filter((item) => item.own.length || item.candidate.main || item.candidate === shown)
   .map((item) => ({ ...item, last: Math.max(0, ...item.own.map((doc) => doc.mtime)) }))
   .toSorted((a, b) => b.last - a.last);
 ---

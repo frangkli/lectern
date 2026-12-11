@@ -7,7 +7,7 @@ import { dayHeading, dayStart, drafts, kindName, kindsIn, plural, statusOf } fro
 import { type Doc, library, unique } from "../lib/library";
 import { search } from "../lib/search";
 
-const { repos, docs } = await library();
+const { docs } = await library();
 const params = Astro.url.searchParams;
 const query = params.get("q")?.trim() ?? "";
 const kind = params.get("kind") ?? "";
@@ -33,7 +33,7 @@ const timeline = [...days].map(([day, items]) => {
   return { label, note, rows: items.map((doc) => ({ doc })) };
 });
 const everything = unique(docs);
-const repoCount = [...repos.values()].filter((repo) => !repo.notes).length;
+const repoCount = new Set(everything.filter((doc) => doc.repo !== "notes").map((doc) => doc.repo)).size;
 ---
 <IndexLayout title={query ? `Search: ${query}` : "Recent"} current="home" home query={query}>
   <header class="lectern-head" slot="head">
@@ -50,6 +50,10 @@ const repoCount = [...repos.values()].filter((repo) => !repo.notes).length;
       {shown.length > limit && <p class="lectern-more"><a class="lectern-button" href={href({ all: "1" })}>Show all {shown.length}</a></p>}
     </Fragment>
   ) : (
-    <div class="lectern-empty"><p class="lectern-empty-title">Nothing matches</p><p>{query && "Try fewer or shorter words, or "}<a href="/">clear the search and filters</a>.</p></div>
+    query || kind || state ? (
+      <div class="lectern-empty"><p class="lectern-empty-title">Nothing matches</p><p>{query && "Try fewer or shorter words, or "}<a href="/">clear the search and filters</a>.</p></div>
+    ) : (
+      <div class="lectern-empty"><p class="lectern-empty-title">No documents marked for you yet</p><p>A Markdown or HTML document shows up here when it is marked for you: <code>audience: owner</code> in its front matter, or <code>&lt;meta name="doc-audience" content="owner"&gt;</code>.</p></div>
+    )
   )}
 </IndexLayout>
