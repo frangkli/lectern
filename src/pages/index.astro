@@ -50,6 +50,10 @@ const repoCount = new Set(everything.filter((doc) => doc.repo !== "notes").map((
       {shown.length > limit && <p class="lectern-more"><a class="lectern-button" href={href({ all: "1" })}>Show all {shown.length}</a></p>}
     </Fragment>
   ) : (
-    <div class="lectern-empty"><p class="lectern-empty-title">Nothing matches</p><p>{query && "Try fewer or shorter words, or "}<a href="/">clear the search and filters</a>.</p></div>
+    query || kind || state ? (
+      <div class="lectern-empty"><p class="lectern-empty-title">Nothing matches</p><p>{query && "Try fewer or shorter words, or "}<a href="/">clear the search and filters</a>.</p></div>
+    ) : (
+      <div class="lectern-empty"><p class="lectern-empty-title">No documents marked for you yet</p><p>A Markdown or HTML document shows up here when it is marked for you: <code>audience: owner</code> in its front matter, or <code>&lt;meta name="doc-audience" content="owner"&gt;</code>. Search finds every document.</p></div>
+    )
   )}
 </IndexLayout>
