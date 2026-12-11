@@ -1,31 +1,32 @@
 ---
-// The library: recent documents, then every repository and the notes, with how many documents and
-// drafts each holds. Every page shows it at the left; current is the repository shown, "home" or
+// The library: recent documents, then each repository with listed documents and the notes, with how many
+// documents and drafts each holds. Every page shows it at the left; current is the repository shown, "home" or
 // "decisions".
 import { drafts } from "../lib/format";
-import { library, type Repo, unique } from "../lib/library";
+import { library, listedDocs, type Repo } from "../lib/library";
 
 const { current } = Astro.props as { current?: unknown };
 const { repos, docs } = await library();
-const all = unique(docs);
+const all = listedDocs(docs);
 const open = all.reduce((sum, doc) => sum + doc.decisions.length, 0);
 const list = [...repos.values()];
-const groups: [string | undefined, Repo[]][] = [["Repositories", list.filter((repo) => !repo.notes)], ["Notes", list.filter((repo) => repo.notes)]];
 const entry = (repo: Repo) => {
   const own = all.filter((doc) => doc.repo === repo.name);
   return { repo, count: own.length, drafts: drafts(own), main: repo.worktrees.find((other) => other.main) ?? repo.worktrees[0] };
 };
+const entries = list.map(entry).filter((item) => item.count > 0 || item.repo === current);
+const groups = [["Repositories", entries.filter((item) => !item.repo.notes)], ["Notes", entries.filter((item) => item.repo.notes)]] as const;
 ---
 <nav class="lectern-nav" aria-label="Library">
   <ul>
     <li><a href="/" aria-current={current === "home" ? "page" : undefined}><span class="lectern-index-name">Recent</span></a></li>
     <li><a href="/decisions" aria-current={current === "decisions" ? "page" : undefined}><span class="lectern-index-name">Decisions</span>{open > 0 && <span class="lectern-index-n">{open}<span class="lectern-sr"> open</span></span>}</a></li>
   </ul>
-  {groups.filter(([, repos]) => repos.length).map(([heading, repos]) => (
+  {groups.filter(([, items]) => items.length).map(([heading, items]) => (
     <Fragment>
       <h2>{heading}</h2>
       <ul>
-        {repos.map(entry).map(({ repo, count, drafts, main }) => (
+        {items.map(({ repo, count, drafts, main }) => (
           <li><a href={main.url} aria-current={repo === current ? "page" : undefined}><span class="lectern-index-name">{repo.notes ? "Notes" : repo.name}</span><span class="lectern-index-n">{count}<span class="lectern-sr"> documents</span>{drafts > 0 && <Fragment><span aria-hidden="true">/</span><span class="lectern-warn"><span class="lectern-sr">, </span>{drafts}<span class="lectern-sr"> {drafts === 1 ? "draft" : "drafts"}</span></span></Fragment>}</span></a></li>
         ))}
       </ul>

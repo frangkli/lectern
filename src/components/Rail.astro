@@ -16,7 +16,8 @@ const lastMark = marked ?? (read?.unread ? read.mtime : undefined);
 const status = statusOf(doc);
 const state = { draft: ["Draft", "Only on this branch, or changed here"], merged: ["Merged", "On the default branch"], local: ["Local", "Never committed"] }[status];
 const where = doc.worktree.key === "~notes" ? "Notes" : doc.local ? `${doc.repo}, local` : `${doc.repo}, ${doc.worktree.key}`;
-const others = docs.filter((other) => other.repo === doc.repo && other.path === doc.path && other !== doc).toSorted((a, b) => b.mtime - a.mtime);
+// Other branches' copies, unless identical to this one.
+const others = docs.filter((other) => other.repo === doc.repo && other.path === doc.path && other !== doc && (!other.blob || other.blob !== doc.blob)).toSorted((a, b) => b.mtime - a.mtime);
 // The versions this one can be compared with: your last read (or the read before last, with this version
 // marked), and each other branch's copy.
 const compare = [...(read ? [{ key: "read", text: read.unread ? "Since your last read" : "Since your read before last", ms: read.mtime }] : []), ...others.map((other) => ({ key: other.worktree.key, text: `Against ${other.worktree.key}`, ms: other.mtime }))];

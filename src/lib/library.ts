@@ -1,6 +1,7 @@
-// The library: every repo's docs/ and internal/docs/, read live from each checkout and worktree
-// (unmerged branches included), plus docs that are never committed: each main checkout's docs/local
-// folder and the notes folder for docs about no repo.
+// The library: every .md and .html file git lists in each checkout and worktree, read live (unmerged
+// branches included), plus docs that are never committed: each main checkout's docs/local folder and the
+// notes folder for docs about no repo. Any of them opens from a link and turns up in search; the lists
+// show only those marked for the owner (`listed`, from parseDocument).
 //
 // URLs: /<repo>/<branch>/<path> for committed docs, /<repo>/~local/<path> for local docs and
 // /~notes/<path> for notes. Git forbids "~" in branch names, so neither collides with a branch.
@@ -27,6 +28,9 @@ export interface Repo {
   notes?: boolean;
   worktrees: Worktree[];
   local: Worktree;
+  // For a docs-only repo, the repo its docs' bare code citations (`src/a.ts:42`) point into, named by
+  // a `code: <repo>` line in a .lectern file at its root.
+  code?: string;
 }
 export interface Doc {
   repo: string;
@@ -40,6 +44,8 @@ export interface Doc {
   kind: string;
   mtime: number;
   merged: boolean;
+  listed: boolean;
+  blob?: string;
   local?: boolean;
   decisions: Decision[];
 }
@@ -50,21 +56,16 @@ export interface Library {
 }
 
 const run = promisify(execFile);
-// The folders Lectern lists, relative to a checkout. Edit these to add or remove one.
-// Committed docs: everything under each of docRoots (internal/docs/ for repos published by an export
-// that drops internal/). localRoot is the main checkout's uncommitted folder, listed on its own.
-export const docRoots = ["docs", "internal/docs"];
+// The main checkout's folder of uncommitted docs, listed on its own rather than as committed docs.
 export const localRoot = "docs/local";
-// The kind a document gets when it doesn't declare one, from the first folder under its doc root.
+// The kind a document gets when it doesn't declare one, from the first of these folders on its path.
 const folders: Record<string, string> = { plans: "plan", research: "research", specs: "spec" };
 
-// The longest doc root a path sits under, or undefined.
-const rootOf = (path: string) => docRoots.filter((root) => path.startsWith(`${root}/`)).sort((a, b) => b.length - a.length)[0];
-const isDocPath = (path: string) => Boolean(rootOf(path)) && !path.startsWith(`${localRoot}/`) && path.length > rootOf(path).length + 1;
-const docPathIn = new RegExp(`(?:^|/)((?:${docRoots.map((root) => root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})/.*)$`);
+const hidden = (path: string) => /(^|\/)\./.test(path);
+const isDocPath = (path: string) => /\.(md|html)$/.test(path) && !hidden(path) && !path.startsWith(`${localRoot}/`);
 const folderKind = (path: string) => {
-  const folder = path.slice(rootOf(path).length + 1).split("/")[0];
-  return Object.hasOwn(folders, folder) ? folders[folder] : "note";
+  const folder = path.split("/").slice(0, -1).find((name) => Object.hasOwn(folders, name));
+  return folder ? folders[folder] : "note";
 };
 
 const git = async (dir: string, ...args: string[]) => (await run("git", ["-C", dir, ...args], { maxBuffer: 1 << 26 })).stdout;
@@ -99,7 +100,8 @@ async function findRepos() {
         return { dir: record.worktree, main: record.worktree === main, key, label: key, url: `/${encodePath(name)}/${encodePath(key)}` };
       });
     const local = { dir: join(main, localRoot), within: main, local: true, key: "~local", label: "local", url: `/${encodePath(name)}/~local` };
-    repos.set(name, { name, dir: main, worktrees, local });
+    const code = /^code:\s*(\S+)/m.exec(await readFile(join(main, ".lectern"), "utf8").catch(() => ""))?.[1];
+    repos.set(name, { name, dir: main, worktrees, local, code });
   }
   if (await stat(notesDir).then((info) => info.isDirectory(), () => false)) {
     const folder = { dir: notesDir, main: true, local: true, key: "~notes", label: "notes", url: "/~notes" };
@@ -109,8 +111,9 @@ async function findRepos() {
 }
 
 const docBlobs = async (dir: string, commit: string) => {
-  const output = await git(dir, "ls-tree", "-r", "-z", commit, "--", ...docRoots);
-  return new Map(output.split("\0").filter(Boolean).map((line) => [line.split("\t")[1], line.split(/[ \t]/)[2]]));
+  const output = await git(dir, "ls-tree", "-r", "-z", commit);
+  const entries = output.split("\0").filter(Boolean).map((line) => [line.split("\t")[1], line.split(/[ \t]/)[2]]);
+  return new Map(entries.filter(([path]) => isDocPath(path)) as [string, string][]);
 };
 
 // The default branch's commit (origin's, else the main checkout's HEAD) and its docs' blob ids.
@@ -130,18 +133,11 @@ async function forkBlobs(dir: string, commit?: string) {
   return base ? docBlobs(dir, base) : new Map<string, string>();
 }
 
-// A docs folder counts only if its real path stays inside the worktree.
-async function folderRoot(worktreeDir: string, folder: string) {
-  const [root, dir] = await Promise.all([realpath(worktreeDir), realpath(join(worktreeDir, folder))]).catch(() => []);
-  return dir?.startsWith(root + sep) ? dir : undefined;
-}
-
-// A worktree's docs, committed or not, minus what .gitignore drops (a docs site's build output or
-// node_modules). Git lists a symlinked folder as one entry, so symlinks are never followed.
-async function docFiles(dir: string) {
-  const output = await git(dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--", ...docRoots).catch(() => "");
-  return output.split("\0").filter((path) => /\.(md|html)$/.test(path) && isDocPath(path) && !/(^|\/)\./.test(path));
-}
+// A worktree's files, committed or not, minus what .gitignore drops (.env, build output, node_modules).
+// Git lists a symlinked folder as one entry, so symlinks are never followed.
+const listedFiles = (dir: string, ...paths: string[]) =>
+  git(dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--", ...paths).then((output) => output.split("\0").filter(Boolean), () => []);
+const docFiles = async (dir: string) => (await listedFiles(dir, "*.md", "*.html")).filter(isDocPath);
 
 // A folder of uncommitted docs counts only if its real path exists and, for docs/local, stays
 // inside the main checkout.
@@ -158,14 +154,14 @@ async function flatDocs(repo: Repo, folder: Worktree) {
   const docs: Doc[] = [];
   for (const entry of entries) {
     const path = posix.join(...relative(root!, join(entry.parentPath, entry.name)).split(sep));
-    if (!entry.isFile() || /(^|\/)\./.test(path) || !/\.(md|html)$/.test(entry.name)) continue;
+    if (!entry.isFile() || hidden(path) || !/\.(md|html)$/.test(entry.name)) continue;
     const file = join(root!, path);
     const [content, info] = await Promise.all([readFile(file, "utf8"), stat(file)]).catch(() => []);
     if (!content || !info) continue;
-    const { title, kind, summary, text, decisions } = parseDocument(content, entry.name);
+    const { title, kind, summary, text, decisions, listed } = parseDocument(content, entry.name);
     const date = /\d{4}-\d{2}-\d{2}/.exec(entry.name)?.[0] ?? new Date(info.mtimeMs).toISOString().slice(0, 10);
     const place = repo.notes ? `notes/${path}` : `${repo.name} · ${localRoot}/${path}`;
-    docs.push({ repo: repo.name, worktree: folder, path, place, title: title || entry.name, summary, text, date, kind: kind?.toLowerCase() || "note", mtime: info.mtimeMs, merged: true, local: true, decisions });
+    docs.push({ repo: repo.name, worktree: folder, path, place, title: title || entry.name, summary, text, date, kind: kind?.toLowerCase() || "note", mtime: info.mtimeMs, merged: true, listed, local: true, decisions });
   }
   return docs;
 }
@@ -184,9 +180,9 @@ async function scan(repos: Map<string, Repo>) {
         const [content, info] = await Promise.all([readFile(file), lstat(file)]).catch(() => []);
         if (!content || !info?.isFile()) continue;
         const blob = createHash(algorithm).update(`blob ${content.length}\0`).update(content).digest("hex");
-        const { title, kind, summary, text, decisions } = parseDocument(content.toString("utf8"), path);
+        const { title, kind, summary, text, decisions, listed } = parseDocument(content.toString("utf8"), path);
         const date = /\d{4}-\d{2}-\d{2}/.exec(path)?.[0] ?? new Date(info.mtimeMs).toISOString().slice(0, 10);
-        const doc = { repo: repo.name, worktree, path, place: `${repo.name} · ${worktree.key} · ${path}`, title: title || basename(path), summary, text, date, decisions };
+        const doc = { repo: repo.name, worktree, path, place: `${repo.name} · ${worktree.key} · ${path}`, title: title || basename(path), summary, text, date, decisions, listed, blob };
         const isMerged = merged.get(path) === blob || inherited.get(path) === blob;
         docs.push({ ...doc, kind: kind?.toLowerCase() || folderKind(path), mtime: info.mtimeMs, merged: isMerged });
       }
@@ -222,31 +218,34 @@ export function unique(docs: Doc[]) {
   }
   return [...merged.values(), ...docs.filter((doc) => !doc.merged)];
 }
+// What the lists show: each document marked for the owner, once.
+export const listedDocs = (docs: Doc[]) => unique(docs).filter((doc) => doc.listed);
 
 // The worktree a "<branch>/<path>" tail names; branch names may contain slashes, so the longest match wins.
 const worktreeIn = (repo: Repo, tail: string) =>
   repo.worktrees.toSorted((a, b) => b.key.length - a.key.length).find((candidate) => tail === candidate.key || tail.startsWith(`${candidate.key}/`));
 
 // Pages are /<repo>/<branch>/<path> and raw files /raw/<repo>/<branch>/<path>; branch names may
-// contain slashes. A link into a removed worktree matches no worktree but keeps its path. Local docs
-// and notes are a path under /<repo>/~local or /~notes, subfolders included.
+// contain slashes. A link into a removed worktree matches no worktree and no path, but keeps its tail
+// for the caller to find the document in the main checkout. Local docs and notes are a path under
+// /<repo>/~local or /~notes, subfolders included.
 export function route(pathname: string, repos: Map<string, Repo>) {
   const [, name, ...rest] = pathname.split("/");
   const repo = repos.get(name);
   if (repo?.notes || rest[0] === "~local") {
     const file = (repo?.notes ? rest : rest.slice(1)).join("/");
-    const valid = /\.(md|html)$/.test(file) && posix.normalize(file) === file && !/(^|\/)\./.test(file) && !/[\\\0]/.test(file);
-    return { repo, worktree: repo?.local, path: valid ? file : undefined, extra: file !== "" };
+    const valid = /\.(md|html)$/.test(file) && posix.normalize(file) === file && !hidden(file) && !/[\\\0]/.test(file);
+    return { repo, worktree: repo?.local, path: valid ? file : undefined, extra: file !== "", tail: file };
   }
   const tail = rest.join("/");
   const worktree = repo && worktreeIn(repo, tail);
-  const path = worktree ? tail.slice(worktree.key.length + 1) : docPathIn.exec(tail)?.[1];
-  const valid = isDocPath(path ?? "") && posix.normalize(path!) === path && !path!.includes("\0");
-  return { repo, worktree, path: valid ? path : undefined, extra: tail !== (worktree?.key ?? "") };
+  const path = worktree ? tail.slice(worktree.key.length + 1) : "";
+  const valid = path !== "" && posix.normalize(path) === path && !hidden(path) && !/[\\\0]/.test(path);
+  return { repo, worktree, path: valid ? path : undefined, extra: tail !== (worktree?.key ?? ""), tail };
 }
 
-// Serves only regular files whose real path stays inside the worktree's docs folder, or inside a
-// folder of local docs.
+// Serves only regular files inside a folder of local docs, or files git lists in the worktree (so never
+// an ignored file like .env, nor one through an ignored symlink) whose real path stays inside it.
 export async function resolveFile(worktree: Worktree, path: string) {
   if (worktree.local) {
     const root = await flatRoot(worktree);
@@ -254,8 +253,8 @@ export async function resolveFile(worktree: Worktree, path: string) {
     if (!file?.startsWith(root + sep)) return undefined;
     return (await stat(file)).isFile() ? { file, directory: false } : undefined;
   }
-  const root = await folderRoot(worktree.dir, rootOf(path));
-  const file = root && (await realpath(join(worktree.dir, path)).catch(() => undefined));
+  if (hidden(path) || !(await listedFiles(worktree.dir, `:(literal)${path}`)).length) return undefined;
+  const [root, file] = await Promise.all([realpath(worktree.dir), realpath(join(worktree.dir, path))]).catch(() => []);
   if (!file?.startsWith(root + sep)) return undefined;
   const info = await stat(file);
   return info.isFile() || info.isDirectory() ? { file, directory: info.isDirectory() } : undefined;

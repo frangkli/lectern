@@ -1,15 +1,19 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { loadLanguages } from "./code";
 import { diffHtml } from "./diff";
 import { citedRepos, htmlCodeBlocks, kit, linkSources, markdown, parseDocument, withHeadingIds, withKit } from "./document";
 import { ago, marks } from "./format";
-import { type Doc, type Repo, type Worktree, route, unique } from "./library";
+import { type Doc, listedDocs, type Repo, resolveFile, route, type Worktree } from "./library";
 import { search } from "./search";
 
 const worktree = (key: string, main = false): Worktree => ({ dir: `/repos/app/${key}`, key, label: key, url: `/app/${key}`, main });
 const doc = (fields: Partial<Doc>): Doc => ({
   repo: "app", worktree: worktree("main", true), path: "docs/a.md", place: "app", title: "", summary: "", text: "",
-  date: "", kind: "note", mtime: 0, merged: true, decisions: [], ...fields,
+  date: "", kind: "note", mtime: 0, merged: true, listed: true, decisions: [], ...fields,
 });
 
 describe("markdown", () => {
@@ -125,7 +129,12 @@ describe("parseDocument", () => {
   });
   test("reads an HTML document's title, kind and lede", () => {
     const html = '<title>Spec B</title><meta name="doc-kind" content="spec"><h1>Spec B</h1><p class="eyebrow">Spec</p><p>The lede &amp; more.</p>';
-    expect(parseDocument(html, "b.html")).toMatchObject({ title: "Spec B", kind: "spec", summary: "The lede & more." });
+    expect(parseDocument(html, "b.html")).toMatchObject({ title: "Spec B", kind: "spec", summary: "The lede & more.", listed: false });
+  });
+  test("lists only documents marked for the owner", () => {
+    expect(parseDocument("---\naudience: owner\n---\n# A", "a.md").listed).toBe(true);
+    expect(parseDocument("# A\n\naudience: owner", "a.md").listed).toBe(false);
+    expect(parseDocument('<meta name="doc-audience" content="owner"><h1>B</h1>', "b.html").listed).toBe(true);
   });
 });
 
@@ -143,20 +152,39 @@ describe("route", () => {
   ]);
   test("finds a branch with slashes, local docs and links into removed worktrees", () => {
     expect(route("/app/feat/x/docs/plans/a.md", repos)).toMatchObject({ worktree: { key: "feat/x" }, path: "docs/plans/a.md" });
+    expect(route("/app/main/plans/a.md", repos)).toMatchObject({ worktree: { key: "main" }, path: "plans/a.md" });
     expect(route("/app/~local/b.md", repos)).toMatchObject({ worktree: { key: "~local" }, path: "b.md" });
-    expect(route("/app/gone/docs/c.md", repos)).toMatchObject({ worktree: undefined, path: "docs/c.md" });
+    expect(route("/app/gone/docs/c.md", repos)).toMatchObject({ worktree: undefined, path: undefined, tail: "gone/docs/c.md" });
   });
-  test("refuses paths outside the doc folders", () => {
+  test("refuses paths that leave the checkout or are hidden", () => {
     expect(route("/app/main/docs/../secret.md", repos).path).toBeUndefined();
-    expect(route("/app/main/src/index.ts", repos).path).toBeUndefined();
+    expect(route("/app/main/.git/config", repos).path).toBeUndefined();
     expect(route("/app/~local/../x.md", repos).path).toBeUndefined();
     expect(route("/app/~local/.hidden.md", repos).path).toBeUndefined();
   });
 });
 
-test("unique lists a merged doc once, preferring the main checkout's copy", () => {
-  const docs = unique([doc({ worktree: worktree("feat/x") }), doc({ title: "main copy" }), doc({ merged: false, worktree: worktree("feat/x") })]);
+test("listedDocs lists a merged doc once, preferring the main checkout's copy, and only marked docs", () => {
+  const docs = listedDocs([doc({ worktree: worktree("feat/x") }), doc({ title: "main copy" }), doc({ merged: false, worktree: worktree("feat/x") }), doc({ path: "b.md", listed: false })]);
   expect(docs.map((d) => [d.title, d.merged])).toEqual([["main copy", true], ["", false]]);
+});
+
+test("resolveFile serves only files git lists inside the checkout", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lectern-"));
+  try {
+    execFileSync("git", ["init", "-q", dir]);
+    mkdirSync(join(dir, "plans"));
+    mkdirSync(join(dir, "elsewhere"));
+    for (const [file, text] of [["plans/a.md", "# A"], ["plans/a.png", "png"], [".env", "SECRET=1"], ["ignored.md", "# I"], [".gitignore", "ignored.md\nlinked\n"], ["elsewhere/b.md", "# B"]]) writeFileSync(join(dir, file), text);
+    symlinkSync(join(dir, "elsewhere"), join(dir, "linked"));
+    const checkout = worktree("main", true);
+    checkout.dir = dir;
+    expect(await resolveFile(checkout, "plans/a.md")).toMatchObject({ directory: false });
+    expect(await resolveFile(checkout, "plans/a.png")).toMatchObject({ directory: false });
+    for (const path of [".env", ".git/config", "ignored.md", "linked/b.md"]) expect(await resolveFile(checkout, path)).toBeUndefined();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("search needs every term and ranks title matches first", () => {
