@@ -6,6 +6,11 @@ import "../styles/lectern.css";
 
 const { kit = false } = Astro.props as { kit?: boolean };
 ---
+<!-- Keep the skip link out of the layout even before the shared stylesheet loads. -->
+<style is:inline>
+  .lectern-skip { position: fixed; z-index: 50; top: 12px; left: 12px; }
+  .lectern-skip:not(:focus-visible) { clip-path: inset(50%); }
+</style>
 <script is:inline>
   // The saved theme, set before the page first paints so a page never flashes the system's theme.
   try { const t = localStorage.getItem("theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch {}
