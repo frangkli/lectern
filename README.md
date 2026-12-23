@@ -26,6 +26,29 @@ It has no login, so bind it to loopback as above, and put it behind something th
 
 For development, run `pnpm dev`, and `pnpm test` for the unit tests. To turn off Astro's anonymous usage data, run `pnpm astro telemetry disable` once.
 
+## Build with Nix
+
+On x86-64 Linux, build and test the files Git tracks in this checkout with a nixpkgs that provides Node 26 and pnpm 12:
+
+```sh
+nix-build -E 'let pkgs = import <nixpkgs> {}; in
+  pkgs.callPackage ./nix/package.nix { src = builtins.fetchGit ./.; }'
+PORT=7777 ./result/bin/lectern
+```
+
+The packaged server defaults to `127.0.0.1`. To use your own flake's nixpkgs, add Lectern as a source input:
+
+```nix
+inputs.lectern = {
+  url = "github:frangkli/lectern";
+  flake = false;
+};
+```
+
+Pass that input to `pkgs.callPackage "${lectern}/nix/package.nix" { src = lectern; }` in your outputs.
+
+After changing `pnpm-lock.yaml`, set `hash = lib.fakeHash;` in `nix/package.nix` and run the build above. Copy the hash Nix reports under `got:` into `hash` as a quoted string and rebuild.
+
 ## Settings
 
 | Variable | Default | What it is |
