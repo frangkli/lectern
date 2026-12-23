@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { loadLanguages } from "./code";
+import { loadLanguages, sourceHtml, warmHighlighter } from "./code";
 import { diffHtml } from "./diff";
 import { citedRepos, htmlCodeBlocks, kit, linkSources, markdown, parseDocument, withHeadingIds, withKit } from "./document";
 import { ago, marks } from "./format";
@@ -14,6 +14,19 @@ const worktree = (key: string, main = false): Worktree => ({ dir: `/repos/app/${
 const doc = (fields: Partial<Doc>): Doc => ({
   repo: "app", worktree: worktree("main", true), path: "docs/a.md", place: "app", title: "", summary: "", text: "",
   date: "", kind: "note", mtime: 0, merged: true, decisions: [], ...fields,
+});
+
+test("index warm-up and concurrent source and document renders share highlighting", async () => {
+  const source = "~~~js\nconst a = 1;\n~~~";
+  warmHighlighter([{ text: source }]);
+  const [file, plain] = await Promise.all([
+    sourceHtml("a = 1\nb = 2", "example.py"),
+    sourceHtml("a < b", "unknown.zzz"),
+    loadLanguages(source),
+  ]);
+  expect(file).toContain('id="L2"');
+  expect(plain).toContain("a &#x3C; b");
+  expect(markdown(source)).toContain('<pre class="shiki');
 });
 
 describe("markdown", () => {

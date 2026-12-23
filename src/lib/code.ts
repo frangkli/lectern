@@ -1,16 +1,35 @@
 import { transformerMetaHighlight, transformerNotationDiff, transformerNotationHighlight } from "@shikijs/transformers";
-import { type BundledLanguage, bundledLanguages, createHighlighter } from "shiki";
+import { type BundledLanguage, bundledLanguages, getSingletonHighlighter, type Highlighter } from "shiki/bundle/full";
 import { escapeHtml } from "./document";
 
 // One highlighter for the server's life, in GitHub's light and dark colours (the kit's code colours).
-// Languages load on first use; see loadLanguages.
-const highlighter = await createHighlighter({ themes: ["github-light", "github-dark"], langs: [] });
+// Only start Shiki for a supported code block or a source view. The singleton shares concurrent starts.
+let highlighter: Highlighter | undefined;
+async function prepare(langs: BundledLanguage[]) {
+  highlighter = await getSingletonHighlighter({ themes: ["github-light", "github-dark"], langs });
+  return highlighter;
+}
 const known = (lang: string): lang is BundledLanguage => Object.hasOwn(bundledLanguages, lang);
+
+function* languages(source: string) {
+  for (const match of source.matchAll(/^[ \t]*(?:```|~~~)[ \t]*([\w+-]+)|class="language-([\w+-]+)"/gm)) {
+    const lang = (match[1] ?? match[2]).toLowerCase();
+    if (known(lang)) yield lang;
+  }
+}
+
+// When the index links to code, start the engine while the reader browses. Leave grammars
+// to the documents themselves, and skip the work entirely for prose-only libraries.
+export function warmHighlighter(docs: { text: string }[]) {
+  if (!highlighter && docs.some(({ text }) => !languages(text).next().done)) {
+    prepare([]).catch(console.error);
+  }
+}
 
 // Loads every language a document's code blocks name, so highlighting during the render stays synchronous.
 export async function loadLanguages(source: string) {
-  const langs = new Set([...source.matchAll(/^\s*(?:```|~~~)\s*([\w+-]+)|class="language-([\w+-]+)"/gm)].map((m) => (m[1] ?? m[2]).toLowerCase()));
-  await highlighter.loadLanguage(...[...langs].filter(known));
+  const langs = new Set(languages(source));
+  if (langs.size) await prepare([...langs]);
 }
 
 // A code block as highlighted HTML, or undefined when its language isn't loaded. The info string after
@@ -18,7 +37,7 @@ export async function loadLanguages(source: string) {
 // `[!code highlight]` comments mark lines too. A title given separately replaces the info string's.
 export function codeBlock(code: string, lang: string, meta = "", title?: string) {
   lang = lang.toLowerCase();
-  if (!known(lang) || !highlighter.getLoadedLanguages().includes(lang)) return undefined;
+  if (!known(lang) || !highlighter?.getLoadedLanguages().includes(lang)) return undefined;
   const pre = highlighter.codeToHtml(code.replace(/\n$/, ""), {
     lang,
     themes: { light: "github-light", dark: "github-dark" },
@@ -37,8 +56,8 @@ export function codeBlock(code: string, lang: string, meta = "", title?: string)
 export async function sourceHtml(code: string, name: string) {
   const ext = /\.([\w+-]+)$/.exec(name)?.[1].toLowerCase() ?? name.toLowerCase();
   const lang = known(ext) ? ext : "text";
-  if (lang !== "text") await highlighter.loadLanguage(lang);
-  return highlighter.codeToHtml(code.replace(/\n$/, ""), {
+  const ready = await prepare(lang === "text" ? [] : [lang]);
+  return ready.codeToHtml(code.replace(/\n$/, ""), {
     lang,
     themes: { light: "github-light", dark: "github-dark" },
     defaultColor: false,
