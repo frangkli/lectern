@@ -1,7 +1,27 @@
 // @ts-check
+import { createRequire } from 'node:module';
 import { defineConfig, envField, fontProviders } from 'astro/config';
 
 import node from '@astrojs/node';
+
+const require = createRequire(import.meta.url);
+
+// Keep Fontsource's subset order, including Geist's box-drawing symbols. Astro copies the
+// locked files at build time and the browser picks the ranges used on each page.
+/**
+ * @typedef {{style: 'normal' | 'italic', weight: string, unicodeRange: [string, ...string[]], src: [string]}} Variant
+ * @param {string} id
+ * @param {string} weight
+ */
+function localFont(id, weight) {
+  const pkg = `@fontsource-variable/${id}`;
+  const ranges = Object.entries(require(`${pkg}/unicode.json`));
+  const variants = ['normal', 'italic'].flatMap(style => ranges.map(([subset, range]) => ({
+    style, weight, unicodeRange: range.split(','),
+    src: [`${pkg}/files/${id}-${subset}-wght-${style}.woff2`],
+  })));
+  return { provider: fontProviders.local(), options: { variants: /** @type {[Variant, ...Variant[]]} */ (variants) } };
+}
 
 // https://astro.build/config
 export default defineConfig({
@@ -14,12 +34,9 @@ export default defineConfig({
   // Links to other pages prerender while the pointer rests on them, so a click shows a finished page.
   prefetch: { prefetchAll: true, defaultStrategy: 'hover' },
   experimental: { clientPrerender: true },
-  // The kit names these faces; Astro downloads them at build time and serves them itself. Every subset
-  // is listed, so file trees' box-drawing characters and non-Latin text keep the face; a browser only
-  // fetches the subsets a page uses.
   fonts: [
-    { name: 'Hanken Grotesk', cssVariable: '--font-hanken', provider: fontProviders.google(), weights: ['100 900'], styles: ['normal', 'italic'], subsets: ['latin', 'latin-ext', 'cyrillic-ext', 'vietnamese'] },
-    { name: 'Geist Mono', cssVariable: '--font-geist-mono', provider: fontProviders.google(), weights: ['400 600'], subsets: ['latin', 'latin-ext', 'cyrillic', 'cyrillic-ext', 'vietnamese', 'symbols2'], fallbacks: ['monospace'] },
+    { name: 'Hanken Grotesk', cssVariable: '--font-hanken', ...localFont('hanken-grotesk', '100 900') },
+    { name: 'Geist Mono', cssVariable: '--font-geist-mono', ...localFont('geist-mono', '400 600'), fallbacks: ['monospace'] },
   ],
   // Read when the server starts, not baked into the build. Astro reads only "secret" variables at run time,
   // so these folder paths use that access even though they aren't secret.
