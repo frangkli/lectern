@@ -80,37 +80,85 @@
     });
   }
 
+  // Diff controls can wrap. Keep anchors and sticky table headers below the whole row.
+  const root = document.documentElement;
+  const diffbar = document.querySelector(".lectern-diffbar:has(.lectern-step)");
+  if (diffbar) {
+    const measure = () => root.style.setProperty("--diff-height", diffbar.offsetHeight + "px");
+    measure();
+    new ResizeObserver(measure).observe(diffbar);
+  }
+  const scrollPadding = () => parseFloat(getComputedStyle(root).scrollPaddingTop) || 0;
   const rail = document.querySelector(".lectern-rail");
   if (rail) {
     // The rail sits beside the page on wide screens, and is a drawer from the menu button on narrow ones.
     const wide = matchMedia("(min-width: 1200px)");
     wide.addEventListener("change", () => wide.matches && rail.matches(":popover-open") && rail.hidePopover());
-    const links = [...rail.querySelectorAll(".lectern-toc a")];
-    const targets = links.map((link) => document.getElementById(decodeURIComponent(link.hash.slice(1))));
-    // With three or more sections, each subsection belongs to the section above it and folds away
-    // until that section is in view. section[i] is the section of subsection i.
-    const items = links.map((link) => link.parentElement);
-    const fold = items.filter((item) => item.classList.contains("h2")).length >= 3;
-    const section = {};
-    items.forEach((item, i, all) => {
-      if (item.classList.contains("h3")) section[i] = all.findLastIndex((other, j) => j < i && other.classList.contains("h2"));
-    });
+    // Keep section membership in document order. Opening a new section only changes
+    // its own subsections and those belonging to the previous section.
+    const entries = [];
+    const sections = [[]];
+    for (const link of rail.querySelectorAll(".lectern-toc a")) {
+      const target = document.getElementById(decodeURIComponent(link.hash.slice(1)));
+      if (!target) continue;
+      const item = link.parentElement;
+      if (item.classList.contains("h2")) sections.push([]);
+      const section = sections.at(-1);
+      if (item.classList.contains("h3")) section.push(item);
+      entries.push({ link, target, section });
+      link.addEventListener("click", () => wide.matches || rail.hidePopover());
+    }
+    // The first group holds any h3s before the first h2.
+    const fold = sections.length > 3;
+    if (fold) {
+      for (const section of sections) for (const item of section) item.hidden = true;
+    }
     let queued = 0;
+    let previous;
+    // Move only the rail, and leave it alone while the reader is browsing its links.
+    const follow = () => {
+      if (rail.matches(":focus-within") || (wide.matches && rail.matches(":hover"))) return;
+      if (!previous) {
+        rail.scrollTop = 0;
+        return;
+      }
+      const box = rail.getBoundingClientRect();
+      const link = previous.link.getBoundingClientRect();
+      if (link.top < box.top || link.bottom > box.bottom) {
+        rail.scrollTop += link.top - box.top - box.height / 2;
+      }
+    };
     const spy = () => {
       queued = 0;
-      let active = -1;
-      targets.forEach((target, i) => {
-        if (target && target.getBoundingClientRect().top < 120) active = i;
-      });
-      links.forEach((link, i) => (i === active ? link.setAttribute("aria-current", "location") : link.removeAttribute("aria-current")));
-      const open = section[active] ?? active;
-      if (fold) items.forEach((item, i) => (item.hidden = i in section && section[i] !== open));
+      if (!entries.length || (!wide.matches && !rail.matches(":popover-open"))) return;
+      // Find the last heading above the reading line. Live positions stay correct as
+      // fonts, images and expanded code change the layout, even after a large jump.
+      const threshold = scrollPadding() + 32;
+      let lo = 0;
+      let hi = entries.length;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (entries[mid].target.getBoundingClientRect().top < threshold) lo = mid + 1;
+        else hi = mid;
+      }
+      const active = entries[lo - 1];
+      if (active === previous) return;
+      previous?.link.removeAttribute("aria-current");
+      active?.link.setAttribute("aria-current", "location");
+      if (fold && active?.section !== previous?.section) {
+        for (const item of previous?.section ?? []) item.hidden = true;
+        for (const item of active?.section ?? []) item.hidden = false;
+      }
+      previous = active;
+      requestAnimationFrame(follow);
     };
-    addEventListener("scroll", () => (queued ||= requestAnimationFrame(spy)), { passive: true });
+    const scheduleSpy = () => (queued ||= requestAnimationFrame(spy));
+    addEventListener("scroll", scheduleSpy, { passive: true });
+    addEventListener("resize", scheduleSpy);
+    rail.addEventListener("toggle", scheduleSpy);
     spy();
     // Subsections ease open and shut from here on; the first fold above happens before anything moves.
     requestAnimationFrame(() => rail.querySelector(".lectern-toc")?.setAttribute("data-ready", ""));
-    for (const link of links) link.addEventListener("click", () => wide.matches || rail.hidePopover());
     // Live reload: the server sends an event when the file changes on disk.
     new EventSource("/events?doc=" + encodeURIComponent(bar.dataset.doc)).onmessage = () => location.reload();
   }
@@ -120,7 +168,7 @@
   for (const button of document.querySelectorAll("[data-step]")) {
     button.addEventListener("click", () => {
       // The middle of the window below the scroll padding, where scrollIntoView centres a change.
-      const middle = (innerHeight + (parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0)) / 2;
+      const middle = (innerHeight + scrollPadding()) / 2;
       const boxes = [...document.querySelectorAll("main :is(.lectern-ins, .lectern-del, .line.diff):not(.lectern-key *)")].filter((change) => change.getClientRects().length).map((change) => [change, change.getBoundingClientRect()]);
       const changes = boxes.filter(([, box], i) => !i || box.top > boxes[i - 1][1].bottom + 1);
       const [next] = (button.dataset.step === "1" ? changes.find(([, box]) => box.top > middle + 1) : changes.findLast(([, box]) => box.bottom < middle - 1)) ?? [];

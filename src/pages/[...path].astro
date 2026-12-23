@@ -24,12 +24,16 @@ const resolve = async (fresh: boolean) => {
   return { repos: lib.repos, docs: lib.docs, repo, worktree, path, tail, main, shown, doc, missing };
 };
 // A request that finds nothing, like a link to a document saved a moment ago, scans again before it says so.
+const started = performance.now();
 let page = await resolve(false);
-if (page.missing) page = await resolve(true);
+// Only documents appear in the catalog. A known checkout can resolve its assets directly.
+const isAsset = (path: string) => !/\.(md|html)$/.test(path);
+if (page.missing && !(page.worktree && page.path && isAsset(page.path))) page = await resolve(true);
+Astro.response.headers.append("Server-Timing", `library;dur=${(performance.now() - started).toFixed(1)}`);
 const { repos, docs, repo, worktree, path, tail, main, shown, doc } = page;
 
 // A document's images and other files resolve beside it, so its relative links work in Lectern.
-if (worktree && path && !doc && !/\.(md|html)$/.test(path)) {
+if (worktree && path && !doc && isAsset(path)) {
   const found = await resolveFile(worktree, path);
   if (found && !found.directory) return new Response(await readFile(found.file), { headers: { "content-type": types[extname(found.file).toLowerCase()] ?? "application/octet-stream", "x-content-type-options": "nosniff" } });
 }
@@ -44,6 +48,7 @@ const crumbs: [string, string?][] = repo.notes ? [["Notes", shown.url]] : [[repo
 // The version shown, stamped before it is read, so Mark as read refuses once the file has changed since.
 const version = found && (await versionOf(found.file));
 const rendered = found && (await documentHtml(found.file));
+if (found && !rendered) return Astro.rewrite("/404");
 // ?diff= shows the document with its changes marked since an earlier version: ?diff=read for your last read
 // (or the read before last, with this version marked), or ?diff=<branch> for that branch's copy. Without one,
 // a line says when it changed since your last read.
@@ -56,7 +61,9 @@ if (rendered && against !== null) {
   const other = docs.find((d) => d.repo === repo.name && d.path === path && d !== doc && d.worktree.key === against);
   const base = against === "read" ? read?.file : other && (await resolveFile(other.worktree, path!))?.file;
   const content = /(<main\b[^>]*>)([\s\S]*)(<\/main>)/i;
-  const [before, after] = [base && content.exec((await documentHtml(base)).html)?.[2], content.exec(rendered.html)?.[2]];
+  const previous = base && (await documentHtml(base));
+  const before = previous && content.exec(previous.html)?.[2];
+  const after = content.exec(rendered.html)?.[2];
   if (before === undefined || after === undefined) return Astro.redirect(docUrl(doc!), 302);
   rendered.html = rendered.html.replace(content, (_, open, __, close) => open + diffHtml(before, after) + close);
   // With the version on disk already marked, the read to compare with is the one before your last.

@@ -49,6 +49,13 @@ function decisionsIn(source: string, html: boolean): Decision[] {
   return decisions;
 }
 
+const ownerMeta = /<meta name="doc-audience" content="owner"/i;
+
+// A scan can predate an edit. Check the exact text we are about to serve, including raw and diff views.
+export function forOwner(source: string, path: string) {
+  return path.endsWith(".html") ? ownerMeta.test(source) : frontMatter(source).fields.audience === "owner";
+}
+
 // Title, kind, summary, searchable text, and whether Lectern's lists show it. Kind comes from
 // <meta name="doc-kind"> or `kind:` front matter. A document is listed when it is marked for the owner:
 // <meta name="doc-audience" content="owner"> or `audience: owner`. The summary is the lede, else the first
@@ -58,7 +65,7 @@ export function parseDocument(source: string, path: string) {
   if (path.endsWith(".html")) {
     const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(source)?.[1] ?? /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(source)?.[1];
     const kind = /<meta name="doc-kind" content="([^"]+)"/i.exec(source)?.[1];
-    const listed = /<meta name="doc-audience" content="owner"/i.test(source);
+    const listed = ownerMeta.test(source);
     const body = source.replace(/<(script|style|head)\b[\s\S]*?<\/\1>/gi, " ");
     const afterTitle = body.slice(Math.max(0, body.search(/<\/h1>/i)));
     const lede = /<p\b[^>]*\blede\b[^>]*>([\s\S]*?)<\/p>/i.exec(body)?.[1] ?? /<p(?![^>]*\beyebrow\b)[^>]*>([\s\S]*?)<\/p>/i.exec(afterTitle)?.[1];
@@ -228,6 +235,7 @@ export const withKit = (html: string) =>
 // document carries or links a kit from when it was written; it gets Lectern's instead.
 export async function documentHtml(file: string) {
   const source = await readFile(file, "utf8");
+  if (!forOwner(source, file)) return undefined;
   await loadLanguages(source);
   if (extname(file) !== ".md") return withHeadingIds(withKit(htmlCodeBlocks(source)));
   const { fields, body } = frontMatter(source);

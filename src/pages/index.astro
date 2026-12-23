@@ -3,13 +3,17 @@
 import DocList from "../components/DocList.astro";
 import SearchField from "../components/SearchField.astro";
 import IndexLayout from "../layouts/IndexLayout.astro";
+import { warmHighlighter } from "../lib/code";
 import { dayHeading, dayStart, drafts, kindName, kindsIn, plural, statusOf } from "../lib/format";
 import { type Doc, library, unique } from "../lib/library";
 import { search } from "../lib/search";
 
-const { docs } = await library();
 const params = Astro.url.searchParams;
 const query = params.get("q")?.trim() ?? "";
+// Search the current text, including any changes to its audience since the last scan.
+const started = performance.now();
+const { docs } = await library(Boolean(query));
+Astro.response.headers.append("Server-Timing", `library;dur=${(performance.now() - started).toFixed(1)}`);
 const kind = params.get("kind") ?? "";
 const state = params.get("status") ?? "";
 const pool: { doc: Doc; snippet?: string }[] = query ? search(docs, query) : unique(docs).toSorted((a, b) => b.mtime - a.mtime).map((doc) => ({ doc }));
@@ -27,7 +31,9 @@ const kindTabs: Tab[] = [{ text: "All", count: kindPool.length, link: href({ kin
 const stateTabs: Tab[] = (["draft", "local"] as const).map((name) => ({ text: name === "draft" ? "Drafts" : "Local", count: statePool.filter((doc) => statusOf(doc) === name).length, link: href({ status: state === name ? "" : name }), on: state === name, className: name === "draft" ? "is-draft" : undefined }));
 const limit = params.has("all") ? Infinity : 60;
 const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-const days = Map.groupBy(shown.slice(0, limit).map(({ doc }) => doc), (doc) => dayStart(doc.mtime));
+const visible = shown.slice(0, limit).map(({ doc }) => doc);
+warmHighlighter(visible);
+const days = Map.groupBy(visible, (doc) => dayStart(doc.mtime));
 const timeline = [...days].map(([day, items]) => {
   const [label, note] = dayHeading(day);
   return { label, note, rows: items.map((doc) => ({ doc })) };

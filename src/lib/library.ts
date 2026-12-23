@@ -11,7 +11,7 @@ import { access, lstat, readdir, readFile, realpath, stat } from "node:fs/promis
 import { basename, join, posix, relative, sep } from "node:path";
 import { promisify } from "node:util";
 import { notesDir, roots } from "./config";
-import { type Decision, parseDocument } from "./document";
+import { type Decision, forOwner, parseDocument } from "./document";
 
 export interface Worktree {
   dir: string;
@@ -19,6 +19,7 @@ export interface Worktree {
   label: string;
   url: string;
   main?: boolean;
+  head?: string;
   local?: boolean;
   within?: string;
 }
@@ -71,6 +72,17 @@ const git = async (dir: string, ...args: string[]) => (await run("git", ["-C", d
 export const encodePath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
 export const docUrl = (doc: Doc) => `${doc.worktree.url}/${encodePath(doc.path)}`;
 
+// Limit both Git processes and open files. Keep input order even if a later checkout finishes first.
+async function mapLimit<T, U>(items: T[], limit: number, visit: (item: T) => Promise<U>) {
+  const results = new Array<U>(items.length);
+  const queue = items.entries();
+  async function worker() {
+    for (const [index, item] of queue) results[index] = await visit(item);
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
 // Each clone's `git worktree list` finds its worktrees wherever they live, so only the clones
 // need to sit under a root. The first repo with a given directory name wins. Each repo also gets its
 // main checkout's docs/local folder, and the notes folder, when it exists, becomes the "notes" entry.
@@ -81,8 +93,8 @@ async function findRepos() {
       if (entry.isDirectory()) dirs.push(join(root, entry.name));
     }
   }
-  const outputs = await Promise.all(
-    dirs.map((dir) => access(join(dir, ".git")).then(() => git(dir, "worktree", "list", "--porcelain", "-z"), () => "")),
+  const outputs = await mapLimit(dirs, 4, (dir) =>
+    access(join(dir, ".git")).then(() => git(dir, "worktree", "list", "--porcelain", "-z"), () => ""),
   );
   const repos = new Map<string, Repo>();
   for (const output of outputs) {
@@ -96,7 +108,7 @@ async function findRepos() {
       .filter((record) => !("bare" in record) && !("prunable" in record))
       .map((record) => {
         const key = record.branch?.replace("refs/heads/", "") ?? `@${basename(record.worktree)}`;
-        return { dir: record.worktree, main: record.worktree === main, key, label: key, url: `/${encodePath(name)}/${encodePath(key)}` };
+        return { dir: record.worktree, head: record.HEAD, main: record.worktree === main, key, label: key, url: `/${encodePath(name)}/${encodePath(key)}` };
       });
     const local = { dir: join(main, localRoot), within: main, local: true, key: "~local", label: "local", url: `/${encodePath(name)}/~local` };
     const code = /^code:\s*(\S+)/m.exec(await readFile(join(main, ".lectern"), "utf8").catch(() => ""))?.[1];
@@ -117,19 +129,22 @@ const docBlobs = async (dir: string, commit: string) => {
 
 // The default branch's commit (origin's, else the main checkout's HEAD) and its docs' blob ids.
 // Comparing bytes, not just paths, is what marks a merged plan that a branch has since edited as a draft.
-async function defaultBranch(dir: string) {
-  for (const ref of ["refs/remotes/origin/HEAD", "HEAD"]) {
-    const commit = (await git(dir, "rev-parse", "--verify", "-q", `${ref}^{commit}`).catch(() => "")).trim();
-    if (commit) return { commit, blobs: await docBlobs(dir, commit) };
-  }
-  return { commit: undefined, blobs: new Map<string, string>() };
+async function defaultBranch(repo: Repo) {
+  const resolve = async (ref: string) => (await git(repo.dir, "rev-parse", "--verify", "-q", `${ref}^{commit}`).catch(() => "")).trim();
+  // Worktree porcelain already gives us the main HEAD, except for bare repositories.
+  const main = repo.worktrees.find((worktree) => worktree.main);
+  const commit = (await resolve("refs/remotes/origin/HEAD")) || main?.head || (await resolve("HEAD"));
+  if (!commit || /^0+$/.test(commit)) return { commit: undefined, blobs: new Map<string, string>() };
+  return { commit, blobs: await docBlobs(repo.dir, commit) };
 }
 
 // Blob ids where a worktree's branch left the default branch. A file still equal to them came from
 // the default branch unchanged, so it isn't the branch's draft even when the default branch has moved on.
-async function forkBlobs(dir: string, commit?: string) {
-  const base = commit && (await git(dir, "merge-base", "HEAD", commit).catch(() => "")).trim();
-  return base ? docBlobs(dir, base) : new Map<string, string>();
+async function forkBlobs(worktree: Worktree, merged: Map<string, string>, commit?: string) {
+  if (!commit || worktree.head === commit) return merged;
+  const base = (await git(worktree.dir, "merge-base", "HEAD", commit).catch(() => "")).trim();
+  if (base === commit) return merged;
+  return base ? docBlobs(worktree.dir, base) : new Map<string, string>();
 }
 
 // A worktree's files, committed or not, minus what .gitignore drops (.env, build output, node_modules).
@@ -145,51 +160,59 @@ async function flatRoot(folder: Worktree) {
   return dir && (!folder.within || dir.startsWith(within + sep)) ? dir : undefined;
 }
 
-// Docs in a folder of uncommitted docs (docs/local or notes), subfolders included: no git status, and
-// the kind comes from the document.
-async function flatDocs(repo: Repo, folder: Worktree) {
-  const root = await flatRoot(folder);
-  const entries = root ? await readdir(root, { withFileTypes: true, recursive: true }).catch(() => []) : [];
-  const docs: Doc[] = [];
-  for (const entry of entries) {
-    const path = posix.join(...relative(root!, join(entry.parentPath, entry.name)).split(sep));
-    if (!entry.isFile() || hidden(path) || !/\.(md|html)$/.test(entry.name)) continue;
-    const file = join(root!, path);
-    const [content, info] = await Promise.all([readFile(file, "utf8"), stat(file)]).catch(() => []);
-    if (!content || !info) continue;
-    const { title, kind, summary, text, decisions, listed } = parseDocument(content, entry.name);
-    if (!listed) continue;
-    const date = /\d{4}-\d{2}-\d{2}/.exec(entry.name)?.[0] ?? new Date(info.mtimeMs).toISOString().slice(0, 10);
-    const place = repo.notes ? `notes/${path}` : `${repo.name} · ${localRoot}/${path}`;
-    docs.push({ repo: repo.name, worktree: folder, path, place, title: title || entry.name, summary, text, date, kind: kind?.toLowerCase() || "note", mtime: info.mtimeMs, merged: true, local: true, decisions });
-  }
-  return docs;
+// Read at most four files per active repository. Check the audience before hashing a document.
+async function readDocs(repo: Repo, worktree: Worktree, paths: string[], root: string, history?: {
+  merged: Map<string, string>;
+  inherited: Map<string, string>;
+}) {
+  const algorithm = worktree.head?.length === 64 ? "sha256" : "sha1";
+  const docs = await mapLimit(paths, 4, async (path): Promise<Doc | undefined> => {
+    const file = join(root, path);
+    const info = await lstat(file).catch(() => undefined);
+    if (!info?.isFile()) return;
+    const content = await readFile(file).catch(() => undefined);
+    if (!content) return;
+    const source = content.toString("utf8");
+    if (!forOwner(source, path)) return;
+    const { title, kind, summary, text, decisions } = parseDocument(source, path);
+    const name = basename(path);
+    const date = /\d{4}-\d{2}-\d{2}/.exec(worktree.local ? name : path)?.[0] ?? new Date(info.mtimeMs).toISOString().slice(0, 10);
+    const doc = { repo: repo.name, worktree, path, title: title || name, summary, text, date, decisions, mtime: info.mtimeMs };
+    if (!history) {
+      const place = repo.notes ? `notes/${path}` : `${repo.name} · ${localRoot}/${path}`;
+      return { ...doc, place, kind: kind?.toLowerCase() || "note", merged: true, local: true };
+    }
+    const blob = createHash(algorithm).update(`blob ${content.length}\0`).update(content).digest("hex");
+    const place = `${repo.name} · ${worktree.key} · ${path}`;
+    const isMerged = history.merged.get(path) === blob || history.inherited.get(path) === blob;
+    return { ...doc, place, kind: kind?.toLowerCase() || folderKind(path), merged: isMerged, blob };
+  });
+  return docs.filter((doc) => doc !== undefined);
+}
+
+async function flatDocs(repo: Repo) {
+  const root = await flatRoot(repo.local);
+  if (!root) return [];
+  const entries = await readdir(root, { withFileTypes: true, recursive: true }).catch(() => []);
+  const paths = entries.filter((entry) => entry.isFile() && /\.(md|html)$/.test(entry.name))
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/"))
+    .filter((path) => !hidden(path));
+  return readDocs(repo, repo.local, paths, root);
 }
 
 async function scan(repos: Map<string, Repo>) {
-  const docs: Doc[] = [];
-  for (const repo of repos.values()) {
-    docs.push(...(await flatDocs(repo, repo.local)));
-    if (repo.notes) continue;
-    const { commit, blobs: merged } = await defaultBranch(repo.dir);
-    const algorithm = [...merged.values()][0]?.length === 64 ? "sha256" : "sha1";
+  const groups = await mapLimit([...repos.values()], 4, async (repo) => {
+    const docs = await flatDocs(repo);
+    if (repo.notes) return docs;
+    const { commit, blobs } = await defaultBranch(repo);
     for (const worktree of repo.worktrees) {
-      const inherited = await forkBlobs(worktree.dir, commit);
-      for (const path of await docFiles(worktree.dir)) {
-        const file = join(worktree.dir, path);
-        const [content, info] = await Promise.all([readFile(file), lstat(file)]).catch(() => []);
-        if (!content || !info?.isFile()) continue;
-        const blob = createHash(algorithm).update(`blob ${content.length}\0`).update(content).digest("hex");
-        const { title, kind, summary, text, decisions, listed } = parseDocument(content.toString("utf8"), path);
-        if (!listed) continue;
-        const date = /\d{4}-\d{2}-\d{2}/.exec(path)?.[0] ?? new Date(info.mtimeMs).toISOString().slice(0, 10);
-        const doc = { repo: repo.name, worktree, path, place: `${repo.name} · ${worktree.key} · ${path}`, title: title || basename(path), summary, text, date, decisions, blob };
-        const isMerged = merged.get(path) === blob || inherited.get(path) === blob;
-        docs.push({ ...doc, kind: kind?.toLowerCase() || folderKind(path), mtime: info.mtimeMs, merged: isMerged });
-      }
+      const inherited = await forkBlobs(worktree, blobs, commit);
+      const paths = await docFiles(worktree.dir);
+      docs.push(...(await readDocs(repo, worktree, paths, worktree.dir, { merged: blobs, inherited })));
     }
-  }
-  return docs;
+    return docs;
+  });
+  return groups.flat();
 }
 
 // The last scan, refreshed behind the request so pages answer at once. A request that finds nothing,
@@ -199,7 +222,7 @@ let pending: Promise<Library> | undefined;
 const rescan = () =>
   (pending ??= (async () => {
     const repos = await findRepos();
-    snapshot = { at: Date.now(), repos, docs: await scan(repos) };
+    snapshot = { repos, docs: await scan(repos), at: Date.now() };
     return snapshot;
   })().finally(() => (pending = undefined)));
 export async function library(fresh = false): Promise<Library> {
