@@ -104,6 +104,8 @@
 .lectern-filters a { display: inline-flex; align-items: baseline; gap: 5px; margin-bottom: -1px; padding: 10px 0 9px; font-size: 14px; font-weight: 500; color: var(--muted); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; }
 .lectern-filters a:hover { color: var(--ink); }
 .lectern-filters a[aria-current] { color: var(--ink); border-bottom-color: var(--ink); }
+.lectern-filters ul:first-child .lectern-n { min-width: 18px; padding: 0 5px; font-size: 12px; font-weight: 500; line-height: 18px; text-align: center; color: var(--text-2); background: var(--sunken); border-radius: 9px; }
+.lectern-filters ul:first-child a[aria-current] .lectern-n { color: var(--bg); background: var(--ink); }
 .lectern-filters ul + ul { gap: 6px; padding-bottom: 8px; }
 .lectern-filters ul + ul li { display: flex; }
 .lectern-filters ul + ul a { align-items: center; height: 28px; margin: 0; padding: 0 10px; font-size: 13px; color: var(--text); border: 1px solid var(--border); border-radius: var(--control); }
